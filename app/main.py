@@ -1,6 +1,7 @@
+import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,7 +32,9 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
     response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -64,3 +67,15 @@ def health():
         "env": settings.env,
         "ai_provider": settings.ai_provider,
     }
+
+
+@app.get("/ready", tags=["System"])
+def ready():
+    from app.auth import db
+
+    try:
+        with db.lock:
+            db.conn.execute("SELECT 1").fetchone()
+        return {"status": "ready", "database": "connected"}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database not ready: {type(exc).__name__}")

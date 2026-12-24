@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.auth import get_current_user, require_roles
+from app.auth import InvitationCreateRequest, auth_store, get_current_user, require_roles
 from app.deps import store
 from app.models import OrganizationUpdate, UserPublic, UserRoleUpdate
 from app.triage import evaluate_triage_dataset
@@ -55,3 +55,18 @@ def update_org_user(
         return {"user": updated}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/invitations", status_code=status.HTTP_201_CREATED)
+def create_invitation(
+    payload: InvitationCreateRequest,
+    user: UserPublic = Depends(require_roles("admin")),
+):
+    inv = auth_store.create_invitation(user.org_id, user.username, payload.role, payload.expires_hours)
+    store.log_audit(user.org_id, user.username, "invitation.created", "invitation", inv["token"], {"role": payload.role})
+    return {"invitation": inv}
+
+
+@router.get("/invitations")
+def list_invitations(user: UserPublic = Depends(require_roles("admin"))):
+    return {"invitations": auth_store.list_invitations(user.org_id)}

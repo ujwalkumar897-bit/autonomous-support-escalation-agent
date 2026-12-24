@@ -6,5 +6,5 @@ from app.tools import ToolRegistry
 
 store = SupportStore(db)
 kb_service = KnowledgeService(db)
-tools = ToolRegistry()
+tools = ToolRegistry(db=db)
 llm_adapter = LLMAdapter()
