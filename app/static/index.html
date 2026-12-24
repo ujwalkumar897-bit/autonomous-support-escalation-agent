@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TriageOps AI — Autonomous Support &amp; Escalation Platform</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Gate -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-badge">AI</div>
+        <div>
+          <h1>TriageOps AI</h1>
+          <p class="subtitle">Autonomous Support &amp; Escalation Platform</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="tab active" data-auth-tab="login">Sign In</button>
+        <button type="button" class="tab" data-auth-tab="register">Create Account</button>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input id="login-username" type="text" placeholder="admin, agent, or viewer" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" placeholder="••••••••" required />
+        </div>
+        <button type="submit" class="btn btn-primary">Sign In with JWT</button>
+      </form>
+
+      <form id="register-form" class="form-stack hidden">
+        <div class="field">
+          <label for="reg-fullname">Full Name</label>
+          <input id="reg-fullname" type="text" placeholder="Jane Doe" required />
+        </div>
+        <div class="field">
+          <label for="reg-username">Username</label>
+          <input id="reg-username" type="text" placeholder="janedoe" required />
+        </div>
+        <div class="field">
+          <label for="reg-password">Password (min 6 chars)</label>
+          <input id="reg-password" type="password" minlength="6" required />
+        </div>
+        <div class="field">
+          <label for="reg-role">Role</label>
+          <select id="reg-role">
+            <option value="agent">Support Agent (Triage &amp; Resolve)</option>
+            <option value="viewer">Viewer (Read-Only Auditor)</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary">Create Account</button>
+      </form>
+
+      <div id="auth-error" class="auth-error hidden"></div>
+
+      <div class="demo-box">
+        <span class="demo-label">One-Click Demo Access (RBAC)</span>
+        <div class="demo-btns">
+          <button type="button" class="chip" data-demo="admin">Admin</button>
+          <button type="button" class="chip" data-demo="agent">Support Agent</button>
+          <button type="button" class="chip" data-demo="viewer">Read-Only Viewer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">AI</div>
+        <div>
+          <h1>TriageOps AI</h1>
+          <p class="subtitle">Confidence-Aware Triage · KB Grounding · Safe Tool Registry</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="status-pill"><span class="dot"></span>Engine Online</span>
+        <div class="user-pill">
+          <span id="user-name">User</span>
+          <span id="user-role" class="role-badge">ROLE</span>
+        </div>
+        <a href="/docs" target="_blank" class="btn btn-ghost btn-sm">API Docs ↗</a>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Logout</button>
+      </div>
+    </header>
+
+    <div id="readonly-banner" class="readonly-banner hidden">
+      Read-Only Mode (Viewer): You can inspect tickets, knowledge base, and analytics. Triage, resolution, and tool execution require Agent or Admin role.
+    </div>
+
+    <section class="kpi-grid" id="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Total Triaged</span>
+        <strong class="kpi-value" id="kpi-total">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Escalation Rate</span>
+        <strong class="kpi-value accent-amber" id="kpi-escalation-rate">0%</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Avg Confidence</span>
+        <strong class="kpi-value accent-cyan" id="kpi-confidence">0.00</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Critical (P1)</span>
+        <strong class="kpi-value accent-red" id="kpi-critical">0</strong>
+      </div>
+    </section>
+
+    <main class="main-grid">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Live Ticket Triage</h2>
+          <div class="preset-row">
+            <button type="button" class="chip" data-preset="security">Security Breach</button>
+            <button type="button" class="chip" data-preset="outage">Enterprise Outage</button>
+            <button type="button" class="chip" data-preset="billing">Billing Refund</button>
+            <button type="button" class="chip" data-preset="account">Password Reset</button>
+            <button type="button" class="chip" data-preset="ambiguous">Low Confidence</button>
+          </div>
+        </div>
+
+        <form id="triage-form" class="form-stack">
+          <div class="form-row">
+            <div class="field">
+              <label for="ticket-id">Ticket ID</label>
+              <input id="ticket-id" type="text" value="T-1001" required />
+            </div>
+            <div class="field">
+              <label for="customer-tier">Customer Tier</label>
+              <select id="customer-tier">
+                <option value="standard">Standard</option>
+                <option value="premium">Premium</option>
+                <option value="enterprise">Enterprise</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="threshold">Threshold: <span id="threshold-val">0.65</span></label>
+              <input id="threshold" type="range" min="0.30" max="0.95" step="0.05" value="0.65" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="subject">Subject</label>
+            <input id="subject" type="text" placeholder="e.g. Unauthorized login attempt detected" required />
+          </div>
+
+          <div class="field">
+            <label for="message">Message</label>
+            <textarea id="message" rows="3" placeholder="Describe the customer issue..." required></textarea>
+          </div>
+
+          <button type="submit" id="triage-submit-btn" class="btn btn-primary">Run Autonomous Triage</button>
+        </form>
+
+        <div id="triage-result" class="result-card hidden">
+          <div class="result-top">
+            <div class="badges">
+              <span class="badge" id="res-category">category</span>
+              <span class="badge" id="res-priority">priority</span>
+              <span class="badge badge-sla" id="res-sla">SLA</span>
+            </div>
+            <span class="escalation-pill" id="res-escalate">ROUTED</span>
+          </div>
+
+          <div class="confidence-bar-wrap">
+            <div class="confidence-meta">
+              <span>Confidence Score</span>
+              <strong id="res-confidence">0.00</strong>
+            </div>
+            <div class="confidence-track"><div class="confidence-fill" id="res-conf-bar"></div></div>
+          </div>
+
+          <p class="reason-line"><strong>Reason:</strong> <span id="res-reason"></span></p>
+          <div class="evidence-row" id="res-evidence"></div>
+
+          <div class="sub-block">
+            <h4>Decision Trace</h4>
+            <ul id="res-trace" class="trace-list"></ul>
+          </div>
+
+          <div class="sub-block">
+            <div class="sub-header">
+              <h4>Suggested Reply</h4>
+              <button type="button" id="copy-reply" class="btn btn-ghost btn-sm">Copy</button>
+            </div>
+            <p id="res-reply" class="reply-box"></p>
+          </div>
+
+          <div class="sub-block" id="res-tools-wrap">
+            <h4>Suggested Safe Tool Calls</h4>
+            <div id="res-tools" class="tool-suggestions"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Escalation &amp; Ticket Queue</h2>
+          <div class="filter-row">
+            <button type="button" class="chip active" data-filter="all">All</button>
+            <button type="button" class="chip" data-filter="escalated">Escalated</button>
+            <button type="button" class="chip" data-filter="open">Open</button>
+            <button type="button" class="chip" data-filter="resolved">Resolved</button>
+          </div>
+        </div>
+        <div id="ticket-queue" class="queue-list">
+          <div class="empty-state">No tickets triaged yet. Submit a ticket or click a preset on the left.</div>
+        </div>
+      </section>
+    </main>
+
+    <section class="panel bottom-panel">
+      <div class="tabs">
+        <button type="button" class="tab active" data-tab="tools-tab">Safe Tool Registry</button>
+        <button type="button" class="tab" data-tab="kb-tab">Knowledge Base</button>
+        <button type="button" class="tab" data-tab="analytics-tab">Analytics &amp; Distribution</button>
+      </div>
+
+      <div id="tools-tab" class="tab-content active">
+        <div class="tools-grid">
+          <form id="tool-form" class="form-stack">
+            <div class="field">
+              <label for="tool-select">Allow-Listed Tool</label>
+              <select id="tool-select"></select>
+            </div>
+            <div class="field">
+              <label for="tool-args">Arguments (JSON)</label>
+              <textarea id="tool-args" rows="4">{"order_id": "ORD-1024"}</textarea>
+            </div>
+            <button type="submit" id="tool-submit-btn" class="btn btn-primary">Execute Safe Tool</button>
+            <pre id="tool-output" class="code-box hidden"></pre>
+          </form>
+          <div>
+            <h4>Recent Tool Audit Log</h4>
+            <div id="tool-logs" class="log-list">
+              <div class="empty-state">No tool executions yet.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="kb-tab" class="tab-content">
+        <div class="kb-search-row">
+          <input id="kb-search" type="text" placeholder="Search knowledge base (e.g., refund, outage, MFA, GDPR)..." />
+          <button type="button" id="kb-search-btn" class="btn btn-ghost">Search</button>
+        </div>
+        <div id="kb-list" class="kb-grid"></div>
+      </div>
+
+      <div id="analytics-tab" class="tab-content">
+        <div class="analytics-grid">
+          <div>
+            <h4>Tickets by Category</h4>
+            <div id="chart-category" class="bar-chart"></div>
+          </div>
+          <div>
+            <h4>Tickets by Priority</h4>
+            <div id="chart-priority" class="bar-chart"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

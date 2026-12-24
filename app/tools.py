@@ -1,18 +1,125 @@
+from typing import Any
 from pydantic import BaseModel, Field
+
 
 class LookupOrderArgs(BaseModel):
     order_id: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
 
+
+class CheckServiceStatusArgs(BaseModel):
+    service_name: str = Field(min_length=2, max_length=60, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class VerifyAccountStatusArgs(BaseModel):
+    account_email: str = Field(min_length=5, max_length=120, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class CreateEscalationTicketArgs(BaseModel):
+    ticket_id: str = Field(min_length=1, max_length=80)
+    team: str = Field(min_length=2, max_length=40, pattern=r"^(security|billing|incident|compliance|tier2)$")
+    severity: str = Field(pattern=r"^(P1|P2|P3|P4)$")
+    summary: str = Field(min_length=5, max_length=500)
+
+
+class DraftRefundRequestArgs(BaseModel):
+    order_id: str = Field(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
+    amount_usd: float = Field(gt=0, le=10000)
+    reason: str = Field(min_length=5, max_length=300)
+
+
 class ToolRegistry:
-    """Explicit allow-list; never evaluates arbitrary names or code."""
-    def __init__(self):
-        self._tools = {"lookup_order": (LookupOrderArgs, self._lookup_order)}
-    def invoke(self, name: str, arguments: dict):
+    """Explicit allow-list; validates all arguments with Pydantic and never evaluates arbitrary code."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, tuple[type[BaseModel], Any, str]] = {
+            "lookup_order": (
+                LookupOrderArgs,
+                self._lookup_order,
+                "Look up order status and payment state by order ID.",
+            ),
+            "check_service_status": (
+                CheckServiceStatusArgs,
+                self._check_service_status,
+                "Check live health and incident status for a platform service.",
+            ),
+            "verify_account_status": (
+                VerifyAccountStatusArgs,
+                self._verify_account_status,
+                "Verify account lock state and MFA status by email.",
+            ),
+            "create_escalation_ticket": (
+                CreateEscalationTicketArgs,
+                self._create_escalation_ticket,
+                "Create a structured escalation handoff for a specialist team.",
+            ),
+            "draft_refund_request": (
+                DraftRefundRequestArgs,
+                self._draft_refund_request,
+                "Draft a refund request pending human billing approval.",
+            ),
+        }
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": name,
+                "description": desc,
+                "parameters": schema.model_json_schema(),
+            }
+            for name, (schema, _, desc) in self._tools.items()
+        ]
+
+    def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name not in self._tools:
-            raise ValueError("Tool is not allow-listed")
-        schema, handler = self._tools[name]
+            raise ValueError(f"Tool '{name}' is not allow-listed")
+        schema, handler, _ = self._tools[name]
         parsed = schema.model_validate(arguments)
         return handler(parsed)
+
     @staticmethod
-    def _lookup_order(args: LookupOrderArgs):
-        return {"order_id": args.order_id, "status": "demo_only", "source": "mock"}
+    def _lookup_order(args: LookupOrderArgs) -> dict[str, Any]:
+        return {
+            "order_id": args.order_id,
+            "status": "demo_only",
+            "payment_state": "captured",
+            "source": "mock",
+        }
+
+    @staticmethod
+    def _check_service_status(args: CheckServiceStatusArgs) -> dict[str, Any]:
+        degraded = args.service_name.lower() in {"api", "auth", "checkout"}
+        return {
+            "service": args.service_name,
+            "status": "degraded_performance" if degraded else "operational",
+            "active_incident": "INC-2048" if degraded else None,
+            "source": "mock",
+        }
+
+    @staticmethod
+    def _verify_account_status(args: VerifyAccountStatusArgs) -> dict[str, Any]:
+        return {
+            "account_email": args.account_email,
+            "locked": False,
+            "mfa_enabled": True,
+            "source": "mock",
+        }
+
+    @staticmethod
+    def _create_escalation_ticket(args: CreateEscalationTicketArgs) -> dict[str, Any]:
+        return {
+            "escalation_id": f"ESC-{args.ticket_id}",
+            "assigned_team": args.team,
+            "severity": args.severity,
+            "summary": args.summary,
+            "status": "queued_for_specialist",
+        }
+
+    @staticmethod
+    def _draft_refund_request(args: DraftRefundRequestArgs) -> dict[str, Any]:
+        return {
+            "refund_draft_id": f"RFD-{args.order_id}",
+            "order_id": args.order_id,
+            "amount_usd": args.amount_usd,
+            "reason": args.reason,
+            "requires_human_approval": True,
+        }
