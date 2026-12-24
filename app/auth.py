@@ -2,27 +2,25 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import time
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
 from threading import Lock
 from typing import Literal
 
-from fastapi import Depends, HTTPException, status
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-RoleType = Literal["admin", "agent", "viewer"]
+from app.config import settings
+from app.database import Database
+from app.models import RoleType, UserPublic
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "triageops-dev-secret-change-in-prod-2026")
-TOKEN_EXPIRE_SECONDS = 60 * 60 * 8  # 8 hours
-
+ph = PasswordHasher()
 security_scheme = HTTPBearer(auto_error=False)
-
-
-class UserPublic(BaseModel):
-    username: str
-    full_name: str
-    role: RoleType
 
 
 class LoginRequest(BaseModel):
@@ -34,7 +32,39 @@ class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_.-]+$")
     full_name: str = Field(min_length=2, max_length=100)
     password: str = Field(min_length=6, max_length=120)
+    org_id: str = Field(default="org_default", min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_-]+$")
     role: Literal["agent", "viewer"] = "viewer"
+
+
+class RateLimiter:
+    """In-memory sliding-window rate limiter for auth endpoints."""
+
+    def __init__(self, max_requests: int = 30, window_seconds: int = 60) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, list[float]] = defaultdict(list)
+        self._lock = Lock()
+
+    def check(self, key: str) -> None:
+        now = time.time()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            timestamps = [t for t in self._hits[key] if t > cutoff]
+            if len(timestamps) >= self.max_requests:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many authentication attempts. Please try again later.",
+                )
+            timestamps.append(now)
+            self._hits[key] = timestamps
+
+
+auth_rate_limiter = RateLimiter(max_requests=settings.rate_limit_auth_per_min, window_seconds=60)
+
+
+def check_auth_rate_limit(request: Request) -> None:
+    client_ip = request.client.host if request.client else "unknown"
+    auth_rate_limiter.check(client_ip)
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -46,38 +76,37 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
-def hash_password(password: str, salt: str | None = None) -> str:
-    salt_val = salt or os.urandom(16).hex()
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_val.encode("utf-8"), 100_000)
-    return f"{salt_val}${dk.hex()}"
+def hash_password(password: str) -> str:
+    return ph.hash(password)
 
 
 def verify_password(password: str, stored: str) -> bool:
     try:
-        salt_val, expected_hex = stored.split("$", 1)
-    except ValueError:
+        return ph.verify(stored, password)
+    except (VerifyMismatchError, Exception):
         return False
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_val.encode("utf-8"), 100_000)
-    return hmac.compare_digest(dk.hex(), expected_hex)
 
 
-def create_access_token(user: UserPublic, expires_in: int = TOKEN_EXPIRE_SECONDS) -> str:
+def create_access_token(user: UserPublic, expires_in: int | None = None) -> str:
+    ttl = expires_in if expires_in is not None else settings.jwt_expire_seconds
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
     now = int(time.time())
     payload = _b64url_encode(
         json.dumps(
             {
+                "jti": uuid.uuid4().hex,
                 "sub": user.username,
+                "org_id": user.org_id,
                 "name": user.full_name,
                 "role": user.role,
                 "iat": now,
-                "exp": now + expires_in,
+                "exp": now + ttl,
             },
             separators=(",", ":"),
         ).encode("utf-8")
     )
     signing_input = f"{header}.{payload}".encode("ascii")
-    sig = _b64url_encode(hmac.new(SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest())
+    sig = _b64url_encode(hmac.new(settings.jwt_secret_key.encode("utf-8"), signing_input, hashlib.sha256).digest())
     return f"{header}.{payload}.{sig}"
 
 
@@ -88,7 +117,9 @@ def decode_access_token(token: str) -> dict:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed JWT token")
 
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    expected_sig = _b64url_encode(hmac.new(SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest())
+    expected_sig = _b64url_encode(
+        hmac.new(settings.jwt_secret_key.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    )
     if not hmac.compare_digest(sig_b64, expected_sig):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token signature")
 
@@ -99,55 +130,72 @@ def decode_access_token(token: str) -> dict:
 
 
 class AuthStore:
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._users: dict[str, dict] = {}
-        self._revoked_tokens: set[str] = set()
-        self._seed_defaults()
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        if settings.env != "production":
+            self._seed_demo_users()
 
-    def _seed_defaults(self) -> None:
+    def _seed_demo_users(self) -> None:
+        now = datetime.now(timezone.utc).isoformat()
         defaults = [
-            ("admin", "Alex Rivera (Admin)", "admin", "admin123"),
-            ("agent", "Jordan Lee (Specialist)", "agent", "agent123"),
-            ("viewer", "Sam Patel (Auditor)", "viewer", "viewer123"),
+            ("admin", "org_default", "Alex Rivera (Admin)", "admin", "admin123"),
+            ("agent", "org_default", "Jordan Lee (Specialist)", "agent", "agent123"),
+            ("viewer", "org_default", "Sam Patel (Auditor)", "viewer", "viewer123"),
+            ("beta_admin", "org_beta", "Maya Chen (Beta Admin)", "admin", "beta123"),
         ]
-        for username, full_name, role, pw in defaults:
-            self._users[username] = {
-                "username": username,
-                "full_name": full_name,
-                "role": role,
-                "password_hash": hash_password(pw),
-            }
+        with self._db.lock, self._db.conn:
+            for username, org_id, full_name, role, pw in defaults:
+                existing = self._db.conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone()
+                if not existing:
+                    self._db.conn.execute(
+                        "INSERT INTO users (username, org_id, full_name, role, password_hash, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)",
+                        (username, org_id, full_name, role, hash_password(pw), now),
+                    )
 
     def authenticate(self, username: str, password: str) -> UserPublic | None:
-        with self._lock:
-            record = self._users.get(username)
-        if not record or not verify_password(password, record["password_hash"]):
+        with self._db.lock:
+            row = self._db.conn.execute(
+                "SELECT username, org_id, full_name, role, password_hash, is_active FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+        if not row or not row["is_active"] or not verify_password(password, row["password_hash"]):
             return None
-        return UserPublic(username=record["username"], full_name=record["full_name"], role=record["role"])
+        return UserPublic(
+            username=row["username"],
+            org_id=row["org_id"],
+            full_name=row["full_name"],
+            role=row["role"],
+            is_active=bool(row["is_active"]),
+        )
 
     def register(self, req: RegisterRequest) -> UserPublic:
-        with self._lock:
-            if req.username in self._users:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db.lock, self._db.conn:
+            org = self._db.conn.execute("SELECT 1 FROM organizations WHERE org_id = ?", (req.org_id,)).fetchone()
+            if not org:
+                raise ValueError(f"Organization '{req.org_id}' does not exist")
+            existing = self._db.conn.execute("SELECT 1 FROM users WHERE username = ?", (req.username,)).fetchone()
+            if existing:
                 raise ValueError(f"Username '{req.username}' is already taken")
-            self._users[req.username] = {
-                "username": req.username,
-                "full_name": req.full_name,
-                "role": req.role,
-                "password_hash": hash_password(req.password),
-            }
-        return UserPublic(username=req.username, full_name=req.full_name, role=req.role)
+            self._db.conn.execute(
+                "INSERT INTO users (username, org_id, full_name, role, password_hash, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)",
+                (req.username, req.org_id, req.full_name, req.role, hash_password(req.password), now),
+            )
+        return UserPublic(username=req.username, org_id=req.org_id, full_name=req.full_name, role=req.role, is_active=True)
 
-    def revoke_token(self, token: str) -> None:
-        with self._lock:
-            self._revoked_tokens.add(token)
+    def revoke_token(self, jti: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute("INSERT OR IGNORE INTO revoked_tokens (jti, revoked_at) VALUES (?, ?)", (jti, now))
 
-    def is_revoked(self, token: str) -> bool:
-        with self._lock:
-            return token in self._revoked_tokens
+    def is_revoked(self, jti: str) -> bool:
+        with self._db.lock:
+            row = self._db.conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+        return row is not None
 
 
-auth_store = AuthStore()
+db = Database()
+auth_store = AuthStore(db)
 
 
 def get_current_user(
@@ -155,11 +203,16 @@ def get_current_user(
 ) -> UserPublic:
     if not credentials or not credentials.credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    token = credentials.credentials
-    if auth_store.is_revoked(token):
+    payload = decode_access_token(credentials.credentials)
+    jti = payload.get("jti", "")
+    if jti and auth_store.is_revoked(jti):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
-    payload = decode_access_token(token)
-    return UserPublic(username=payload["sub"], full_name=payload["name"], role=payload["role"])
+    return UserPublic(
+        username=payload["sub"],
+        org_id=payload.get("org_id", "org_default"),
+        full_name=payload["name"],
+        role=payload["role"],
+    )
 
 
 def require_roles(*allowed_roles: RoleType):

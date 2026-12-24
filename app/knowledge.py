@@ -1,5 +1,8 @@
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from app.database import Database
 
 
 @dataclass(frozen=True)
@@ -8,6 +11,7 @@ class Article:
     title: str
     text: str
     category: str
+    org_id: str = "system"
 
 
 ARTICLES = [
@@ -72,14 +76,87 @@ def tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
-def retrieve(query: str, category_hint: str | None = None, limit: int = 3) -> list[tuple[Article, float]]:
+class KnowledgeService:
+    """Tenant-aware knowledge base service with DB persistence and token-overlap retrieval."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        self._seed_defaults()
+
+    def _seed_defaults(self) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db.lock, self._db.conn:
+            for a in ARTICLES:
+                self._db.conn.execute(
+                    "INSERT OR IGNORE INTO knowledge_articles (id, org_id, title, text, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (a.id, "system", a.title, a.text, a.category, now, now),
+                )
+
+    def list_articles(self, org_id: str, category: str | None = None) -> list[Article]:
+        query = "SELECT id, org_id, title, text, category FROM knowledge_articles WHERE (org_id = 'system' OR org_id = ?)"
+        params: list = [org_id]
+        if category:
+            query += " AND category = ?"
+            params.append(category)
+        query += " ORDER BY id ASC"
+        with self._db.lock:
+            rows = self._db.conn.execute(query, params).fetchall()
+        return [Article(id=r["id"], org_id=r["org_id"], title=r["title"], text=r["text"], category=r["category"]) for r in rows]
+
+    def create_article(self, org_id: str, article_id: str, title: str, text: str, category: str) -> Article:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db.lock, self._db.conn:
+            existing = self._db.conn.execute("SELECT 1 FROM knowledge_articles WHERE id = ?", (article_id,)).fetchone()
+            if existing:
+                raise ValueError(f"Article '{article_id}' already exists")
+            self._db.conn.execute(
+                "INSERT INTO knowledge_articles (id, org_id, title, text, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (article_id, org_id, title, text, category, now, now),
+            )
+        return Article(id=article_id, org_id=org_id, title=title, text=text, category=category)
+
+    def update_article(self, org_id: str, article_id: str, title: str | None, text: str | None, category: str | None) -> Article:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._db.lock, self._db.conn:
+            row = self._db.conn.execute(
+                "SELECT id, org_id, title, text, category FROM knowledge_articles WHERE id = ? AND org_id = ?",
+                (article_id, org_id),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"Article '{article_id}' not found in organization")
+            new_title = title if title is not None else row["title"]
+            new_text = text if text is not None else row["text"]
+            new_cat = category if category is not None else row["category"]
+            self._db.conn.execute(
+                "UPDATE knowledge_articles SET title = ?, text = ?, category = ?, updated_at = ? WHERE id = ? AND org_id = ?",
+                (new_title, new_text, new_cat, now, article_id, org_id),
+            )
+        return Article(id=article_id, org_id=org_id, title=new_title, text=new_text, category=new_cat)
+
+    def delete_article(self, org_id: str, article_id: str) -> None:
+        with self._db.lock, self._db.conn:
+            cur = self._db.conn.execute(
+                "DELETE FROM knowledge_articles WHERE id = ? AND org_id = ?",
+                (article_id, org_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Article '{article_id}' not found in organization")
+
+
+def retrieve(
+    query: str,
+    category_hint: str | None = None,
+    limit: int = 3,
+    articles: list[Article] | None = None,
+) -> list[tuple[Article, float]]:
     """Retrieve top KB articles using weighted token overlap and optional category boost."""
     q = tokens(query)
     if not q:
         return []
 
+    corpus = articles if articles is not None else ARTICLES
     scored: list[tuple[float, Article]] = []
-    for article in ARTICLES:
+    for article in corpus:
         title_tokens = tokens(article.title)
         body_tokens = tokens(article.text)
         overlap = len(q & title_tokens) * 1.5 + len(q & body_tokens)

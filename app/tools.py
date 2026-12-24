@@ -1,4 +1,7 @@
+import hashlib
+import json
 from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -31,31 +34,37 @@ class ToolRegistry:
     """Explicit allow-list; validates all arguments with Pydantic and never evaluates arbitrary code."""
 
     def __init__(self) -> None:
-        self._tools: dict[str, tuple[type[BaseModel], Any, str]] = {
+        self._idempotency_cache: dict[str, dict[str, Any]] = {}
+        self._tools: dict[str, tuple[type[BaseModel], Any, str, bool]] = {
             "lookup_order": (
                 LookupOrderArgs,
                 self._lookup_order,
-                "Look up order status and payment state by order ID.",
+                "Look up order status and payment state by order ID (demo mock).",
+                False,
             ),
             "check_service_status": (
                 CheckServiceStatusArgs,
                 self._check_service_status,
-                "Check live health and incident status for a platform service.",
+                "Check live health and incident status for a platform service (demo mock).",
+                False,
             ),
             "verify_account_status": (
                 VerifyAccountStatusArgs,
                 self._verify_account_status,
-                "Verify account lock state and MFA status by email.",
+                "Verify account lock state and MFA status by email (demo mock).",
+                False,
             ),
             "create_escalation_ticket": (
                 CreateEscalationTicketArgs,
                 self._create_escalation_ticket,
                 "Create a structured escalation handoff for a specialist team.",
+                True,
             ),
             "draft_refund_request": (
                 DraftRefundRequestArgs,
                 self._draft_refund_request,
                 "Draft a refund request pending human billing approval.",
+                True,
             ),
         }
 
@@ -64,17 +73,42 @@ class ToolRegistry:
             {
                 "name": name,
                 "description": desc,
+                "requires_human_approval": sensitive,
                 "parameters": schema.model_json_schema(),
             }
-            for name, (schema, _, desc) in self._tools.items()
+            for name, (schema, _, desc, sensitive) in self._tools.items()
         ]
 
-    def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def invoke(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        org_id: str = "org_default",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         if name not in self._tools:
             raise ValueError(f"Tool '{name}' is not allow-listed")
-        schema, handler, _ = self._tools[name]
+        schema, handler, _, sensitive = self._tools[name]
         parsed = schema.model_validate(arguments)
-        return handler(parsed)
+
+        if idempotency_key:
+            cache_key = hashlib.sha256(
+                f"{org_id}:{name}:{idempotency_key}:{json.dumps(arguments, sort_keys=True)}".encode("utf-8")
+            ).hexdigest()
+            if cache_key in self._idempotency_cache:
+                cached = dict(self._idempotency_cache[cache_key])
+                cached["idempotent_replay"] = True
+                return cached
+            result = handler(parsed)
+            result["org_id"] = org_id
+            result["requires_human_approval"] = sensitive
+            self._idempotency_cache[cache_key] = result
+            return result
+
+        result = handler(parsed)
+        result["org_id"] = org_id
+        result["requires_human_approval"] = sensitive
+        return result
 
     @staticmethod
     def _lookup_order(args: LookupOrderArgs) -> dict[str, Any]:
@@ -112,6 +146,7 @@ class ToolRegistry:
             "severity": args.severity,
             "summary": args.summary,
             "status": "queued_for_specialist",
+            "source": "mock",
         }
 
     @staticmethod
@@ -121,5 +156,6 @@ class ToolRegistry:
             "order_id": args.order_id,
             "amount_usd": args.amount_usd,
             "reason": args.reason,
-            "requires_human_approval": True,
+            "status": "pending_human_approval",
+            "source": "mock",
         }

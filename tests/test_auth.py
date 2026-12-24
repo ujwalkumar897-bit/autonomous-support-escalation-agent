@@ -1,5 +1,6 @@
-from fastapi import HTTPException
 import pytest
+from fastapi import HTTPException
+
 from app.auth import (
     RegisterRequest,
     UserPublic,
@@ -18,7 +19,7 @@ def test_password_hashing_and_verification():
 
 
 def test_jwt_create_and_decode():
-    user = UserPublic(username="agent", full_name="Jordan Lee", role="agent")
+    user = UserPublic(username="agent", org_id="org_default", full_name="Jordan Lee", role="agent")
     token = create_access_token(user, expires_in=3600)
     payload = decode_access_token(token)
     assert payload["sub"] == "agent"
@@ -26,7 +27,7 @@ def test_jwt_create_and_decode():
 
 
 def test_jwt_expired_and_tampered_rejected():
-    user = UserPublic(username="viewer", full_name="Sam", role="viewer")
+    user = UserPublic(username="viewer", org_id="org_default", full_name="Sam", role="viewer")
     expired = create_access_token(user, expires_in=-10)
     with pytest.raises(HTTPException) as exc:
         decode_access_token(expired)
