@@ -1,8 +1,11 @@
 import hashlib
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from app.database import Database
 
 
 class LookupOrderArgs(BaseModel):
@@ -33,8 +36,9 @@ class DraftRefundRequestArgs(BaseModel):
 class ToolRegistry:
     """Explicit allow-list; validates all arguments with Pydantic and never evaluates arbitrary code."""
 
-    def __init__(self) -> None:
-        self._idempotency_cache: dict[str, dict[str, Any]] = {}
+    def __init__(self, db: Database | None = None) -> None:
+        self._db = db
+        self._idempotency_cache: dict[str, tuple[str, dict[str, Any]]] = {}
         self._tools: dict[str, tuple[type[BaseModel], Any, str, bool]] = {
             "lookup_order": (
                 LookupOrderArgs,
@@ -92,17 +96,41 @@ class ToolRegistry:
         parsed = schema.model_validate(arguments)
 
         if idempotency_key:
-            cache_key = hashlib.sha256(
-                f"{org_id}:{name}:{idempotency_key}:{json.dumps(arguments, sort_keys=True)}".encode("utf-8")
-            ).hexdigest()
-            if cache_key in self._idempotency_cache:
-                cached = dict(self._idempotency_cache[cache_key])
-                cached["idempotent_replay"] = True
-                return cached
+            payload_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True).encode("utf-8")).hexdigest()
+            if self._db is not None:
+                with self._db.lock:
+                    row = self._db.conn.execute(
+                        "SELECT payload_hash, result_json FROM idempotency_records WHERE org_id = ? AND tool_name = ? AND idempotency_key = ?",
+                        (org_id, name, idempotency_key),
+                    ).fetchone()
+                if row:
+                    if row["payload_hash"] != payload_hash:
+                        raise ValueError("Idempotency-Key already used with a different payload")
+                    cached = json.loads(row["result_json"])
+                    cached["idempotent_replay"] = True
+                    return cached
+            else:
+                cache_key = f"{org_id}:{name}:{idempotency_key}"
+                if cache_key in self._idempotency_cache:
+                    prev_hash, prev_res = self._idempotency_cache[cache_key]
+                    if prev_hash != payload_hash:
+                        raise ValueError("Idempotency-Key already used with a different payload")
+                    cached = dict(prev_res)
+                    cached["idempotent_replay"] = True
+                    return cached
+
             result = handler(parsed)
             result["org_id"] = org_id
             result["requires_human_approval"] = sensitive
-            self._idempotency_cache[cache_key] = result
+            if self._db is not None:
+                now = datetime.now(timezone.utc).isoformat()
+                with self._db.lock, self._db.conn:
+                    self._db.conn.execute(
+                        "INSERT INTO idempotency_records (org_id, tool_name, idempotency_key, payload_hash, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (org_id, name, idempotency_key, payload_hash, json.dumps(result), now),
+                    )
+            else:
+                self._idempotency_cache[f"{org_id}:{name}:{idempotency_key}"] = (payload_hash, result)
             return result
 
         result = handler(parsed)

@@ -33,6 +33,7 @@ class LLMAdapter:
 
     def __init__(self) -> None:
         self.provider = settings.ai_provider
+        self.base_url = settings.ai_base_url
         self.model = settings.ai_model
         self.api_key = settings.ai_api_key
         self.timeout = settings.ai_timeout_seconds
@@ -67,7 +68,7 @@ class LLMAdapter:
             try:
                 with httpx.Client(timeout=self.timeout) as client:
                     resp = client.post(
-                        "https://api.openai.com/v1/chat/completions",
+                        f"{self.base_url}/chat/completions",
                         headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
                         json={
                             "model": self.model,

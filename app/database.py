@@ -81,7 +81,7 @@ class Database:
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tickets (
-                    ticket_id TEXT PRIMARY KEY,
+                    ticket_id TEXT NOT NULL,
                     org_id TEXT NOT NULL DEFAULT 'org_default',
                     ticket_json TEXT NOT NULL,
                     triage_json TEXT NOT NULL,
@@ -99,7 +99,8 @@ class Database:
                     created_at TEXT NOT NULL,
                     updated_at TEXT,
                     resolved_at TEXT,
-                    resolution_note TEXT
+                    resolution_note TEXT,
+                    PRIMARY KEY (org_id, ticket_id)
                 )
                 """
             )
@@ -167,6 +168,32 @@ class Database:
             )
             self._conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS invitations (
+                    token TEXT PRIMARY KEY,
+                    org_id TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('agent', 'viewer')),
+                    created_by TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS idempotency_records (
+                    org_id TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (org_id, tool_name, idempotency_key)
+                )
+                """
+            )
+            self._conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     org_id TEXT NOT NULL,
@@ -200,3 +227,56 @@ class Database:
                 "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (1, ?)",
                 (now,),
             )
+
+            # Migration v2: Ensure tickets uses composite PRIMARY KEY (org_id, ticket_id)
+            mig2 = self._conn.execute("SELECT 1 FROM schema_migrations WHERE version = 2").fetchone()
+            if not mig2:
+                pk_cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(tickets)").fetchall() if r["pk"] > 0]
+                if pk_cols == ["ticket_id"]:
+                    self._conn.execute(
+                        """
+                        CREATE TABLE tickets_v2 (
+                            ticket_id TEXT NOT NULL,
+                            org_id TEXT NOT NULL DEFAULT 'org_default',
+                            ticket_json TEXT NOT NULL,
+                            triage_json TEXT NOT NULL,
+                            category TEXT NOT NULL,
+                            priority TEXT NOT NULL,
+                            confidence REAL NOT NULL,
+                            escalate INTEGER NOT NULL,
+                            status TEXT NOT NULL,
+                            assigned_to TEXT,
+                            team TEXT,
+                            escalation_reason TEXT,
+                            escalation_severity TEXT,
+                            sla_deadline TEXT,
+                            internal_notes TEXT,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT,
+                            resolved_at TEXT,
+                            resolution_note TEXT,
+                            PRIMARY KEY (org_id, ticket_id)
+                        )
+                        """
+                    )
+                    self._conn.execute(
+                        """
+                        INSERT INTO tickets_v2 (
+                            ticket_id, org_id, ticket_json, triage_json, category, priority,
+                            confidence, escalate, status, assigned_to, team, escalation_reason,
+                            escalation_severity, sla_deadline, internal_notes, created_at,
+                            updated_at, resolved_at, resolution_note
+                        )
+                        SELECT ticket_id, org_id, ticket_json, triage_json, category, priority,
+                               confidence, escalate, status, assigned_to, team, escalation_reason,
+                               escalation_severity, sla_deadline, internal_notes, created_at,
+                               updated_at, resolved_at, resolution_note
+                        FROM tickets
+                        """
+                    )
+                    self._conn.execute("DROP TABLE tickets")
+                    self._conn.execute("ALTER TABLE tickets_v2 RENAME TO tickets")
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+                    (now,),
+                )

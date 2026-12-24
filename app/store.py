@@ -99,11 +99,11 @@ class SupportStore:
 
         with self._db.lock, self._db.conn:
             existing = self._db.conn.execute(
-                "SELECT 1 FROM tickets WHERE ticket_id = ?",
-                (ticket.ticket_id,),
+                "SELECT 1 FROM tickets WHERE org_id = ? AND ticket_id = ?",
+                (org_id, ticket.ticket_id),
             ).fetchone()
             if existing:
-                raise ValueError(f"Ticket '{ticket.ticket_id}' already exists")
+                raise ValueError(f"Ticket '{ticket.ticket_id}' already exists in organization")
 
             self._db.conn.execute(
                 """

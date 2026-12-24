@@ -32,8 +32,13 @@ class RegisterRequest(BaseModel):
     username: str = Field(min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_.-]+$")
     full_name: str = Field(min_length=2, max_length=100)
     password: str = Field(min_length=6, max_length=120)
-    org_id: str = Field(default="org_default", min_length=3, max_length=60, pattern=r"^[a-zA-Z0-9_-]+$")
-    role: Literal["agent", "viewer"] = "viewer"
+    organization_name: str | None = Field(default=None, min_length=2, max_length=100)
+    invitation_token: str | None = Field(default=None, min_length=8, max_length=120)
+
+
+class InvitationCreateRequest(BaseModel):
+    role: Literal["agent", "viewer"] = "agent"
+    expires_hours: int = Field(default=48, ge=1, le=168)
 
 
 class RateLimiter:
@@ -171,17 +176,59 @@ class AuthStore:
     def register(self, req: RegisterRequest) -> UserPublic:
         now = datetime.now(timezone.utc).isoformat()
         with self._db.lock, self._db.conn:
-            org = self._db.conn.execute("SELECT 1 FROM organizations WHERE org_id = ?", (req.org_id,)).fetchone()
-            if not org:
-                raise ValueError(f"Organization '{req.org_id}' does not exist")
             existing = self._db.conn.execute("SELECT 1 FROM users WHERE username = ?", (req.username,)).fetchone()
             if existing:
                 raise ValueError(f"Username '{req.username}' is already taken")
+
+            if req.invitation_token:
+                inv = self._db.conn.execute(
+                    "SELECT token, org_id, role, expires_at, used_at FROM invitations WHERE token = ?",
+                    (req.invitation_token,),
+                ).fetchone()
+                if not inv:
+                    raise ValueError("Invalid invitation token")
+                if inv["used_at"] is not None:
+                    raise ValueError("Invitation token has already been used")
+                if inv["expires_at"] < now:
+                    raise ValueError("Invitation token has expired")
+                org_id = inv["org_id"]
+                role: RoleType = inv["role"]
+                self._db.conn.execute("UPDATE invitations SET used_at = ? WHERE token = ?", (now, req.invitation_token))
+            else:
+                org_id = f"org_{uuid.uuid4().hex[:8]}"
+                org_name = req.organization_name or f"{req.full_name}'s Workspace"
+                self._db.conn.execute(
+                    "INSERT INTO organizations (org_id, name, plan, escalation_threshold, auto_assign_enabled, created_at) VALUES (?, ?, 'starter', 0.65, 1, ?)",
+                    (org_id, org_name, now),
+                )
+                role = "admin"
+
             self._db.conn.execute(
                 "INSERT INTO users (username, org_id, full_name, role, password_hash, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)",
-                (req.username, req.org_id, req.full_name, req.role, hash_password(req.password), now),
+                (req.username, org_id, req.full_name, role, hash_password(req.password), now),
             )
-        return UserPublic(username=req.username, org_id=req.org_id, full_name=req.full_name, role=req.role, is_active=True)
+        return UserPublic(username=req.username, org_id=org_id, full_name=req.full_name, role=role, is_active=True)
+
+    def create_invitation(self, org_id: str, created_by: str, role: Literal["agent", "viewer"], expires_hours: int) -> dict:
+        from datetime import timedelta
+
+        now_dt = datetime.now(timezone.utc)
+        expires_at = (now_dt + timedelta(hours=expires_hours)).isoformat()
+        token = f"inv_{uuid.uuid4().hex}"
+        with self._db.lock, self._db.conn:
+            self._db.conn.execute(
+                "INSERT INTO invitations (token, org_id, role, created_by, expires_at, used_at) VALUES (?, ?, ?, ?, ?, NULL)",
+                (token, org_id, role, created_by, expires_at),
+            )
+        return {"token": token, "org_id": org_id, "role": role, "created_by": created_by, "expires_at": expires_at}
+
+    def list_invitations(self, org_id: str) -> list[dict]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT token, org_id, role, created_by, expires_at, used_at FROM invitations WHERE org_id = ? ORDER BY expires_at DESC",
+                (org_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def revoke_token(self, jti: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -207,11 +254,22 @@ def get_current_user(
     jti = payload.get("jti", "")
     if jti and auth_store.is_revoked(jti):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+
+    username = payload["sub"]
+    with db.lock:
+        row = db.conn.execute(
+            "SELECT username, org_id, full_name, role, is_active FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()
+    if not row or not row["is_active"]:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive or not found")
+
     return UserPublic(
-        username=payload["sub"],
-        org_id=payload.get("org_id", "org_default"),
-        full_name=payload["name"],
-        role=payload["role"],
+        username=row["username"],
+        org_id=row["org_id"],
+        full_name=row["full_name"],
+        role=row["role"],
+        is_active=bool(row["is_active"]),
     )
 
 
