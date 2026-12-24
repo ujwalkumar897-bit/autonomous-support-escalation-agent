@@ -1,0 +1,14 @@
+services:
+  triageops:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-triageops-dev-secret-change-in-prod-2026}
+      - TRIAGEOPS_DB_PATH=/data/triageops.db
+    volumes:
+      - triageops_data:/data
+    restart: unless-stopped
+
+volumes:
+  triageops_data:
