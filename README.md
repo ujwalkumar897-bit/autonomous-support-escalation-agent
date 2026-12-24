@@ -1,21 +1,23 @@
-﻿# Autonomous Support & Escalation Agent
+# Autonomous Support & Escalation Agent
 
-An agentic support workflow designed to resolve user queries with retrieval grounding, confidence-aware routing, structured tool calls and safe escalation.
+A self-contained support-ticket triage API demonstrating retrieval-style grounding, deterministic routing, confidence-aware escalation, and allow-listed tool execution. It runs without paid model APIs; an LLM adapter can be added later behind the same interface.
 
-## Core capabilities
-- Retrieval-grounded response workflow.
-- Confidence-based routing and escalation.
-- JSON-schema validation and argument guardrails for tool calls.
-- Regression fixtures, replay logs and fallback paths.
+## Features
+- Ticket classification from explicit signals and keyword evidence.
+- Confidence score with a configurable escalation threshold.
+- Knowledge-base retrieval using transparent token overlap.
+- Safe tool registry with argument validation and no arbitrary execution.
+- FastAPI endpoints and unit tests.
 
-## Technology
-Python, LLM tool calling, JSON Schema, evaluation harnesses.
+## Quick start
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload
+```
+Open http://127.0.0.1:8000/docs.
 
-## Project status
-Portfolio repository scaffold. Add the original source code, configuration and evaluation assets before presenting this as a runnable implementation.
-
-## Run
-Add project-specific setup and execution instructions after uploading the source code.
-
-## Safety and evaluation
-Document tool permissions, refusal/fallback behaviour, test coverage and evaluation methodology here.
+## Safety and scope
+This implementation uses deterministic local logic, not a hosted LLM. It makes no measured accuracy or latency claims. Do not put real customer data or secrets in this public repository. Add authentication, persistence, monitoring, privacy review, and human approval before production use.
